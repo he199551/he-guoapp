@@ -51,6 +51,9 @@ class DuanjuApp extends StatefulWidget {
 
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
+  final _traversalPolicy = ReadingOrderTraversalPolicy(
+    requestFocusCallback: revealFocus,
+  );
   GlobalKey<AppShellState>? _shell;
   int? _shellEpoch;
   Color? _systemColor;
@@ -64,6 +67,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _backgroundPlayback = BackgroundPlaybackController();
   String? _syncedLanguage;
   (String, int)? _syncedIncognito;
+  bool? _syncedTranslating;
+  bool? _syncedHighlightTelevision;
 
   @override
   void initState() {
@@ -289,11 +294,13 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     return false;
   }
 
+  static final _noListenable = Listenable.merge(const []);
+
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
     return ListenableBuilder(
-      listenable: Listenable.merge([?store]),
+      listenable: store?.appConfig ?? _noListenable,
       builder: (_, _) => _application(store),
     );
   }
@@ -349,16 +356,19 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         englishActive &&
         ContentTranslation.supported &&
         (store?.translateContent ?? false);
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => contentTranslation.sync(
-        translating,
-        onMissingModel: store == null
-            ? null
-            : () => unawaited(
-                store.setTranslateContent(false).catchError((_) {}),
-              ),
-      ),
-    );
+    if (translating != _syncedTranslating) {
+      _syncedTranslating = translating;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => contentTranslation.sync(
+          translating,
+          onMissingModel: store == null
+              ? null
+              : () => unawaited(
+                  store.setTranslateContent(false).catchError((_) {}),
+                ),
+        ),
+      );
+    }
     _resetRoutes(store);
     final formFactor = switch (store?.displayMode) {
       'television' => FormFactor.television,
@@ -408,11 +418,14 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         ),
       );
     }
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => FocusManager.instance.highlightStrategy = television
-          ? FocusHighlightStrategy.alwaysTraditional
-          : FocusHighlightStrategy.alwaysTouch,
-    );
+    if (television != _syncedHighlightTelevision) {
+      _syncedHighlightTelevision = television;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => FocusManager.instance.highlightStrategy = television
+            ? FocusHighlightStrategy.alwaysTraditional
+            : FocusHighlightStrategy.alwaysTouch,
+      );
+    }
     return MaterialApp(
       navigatorKey: _navigator,
       title: appName,
@@ -454,25 +467,25 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                       ? CoverBlur.all
                       : CoverBlur.off,
                 ),
-                child: Builder(
-                  builder: (context) {
-                    final phone =
-                        AppScope.formFactorOf(context) == FormFactor.phone;
-                    if (phone != _phone) {
-                      _phone = phone;
-                      unawaited(AppDevice.setPhoneMode(phone));
-                    }
-                    return FocusOutlineMotion(
-                      child: FocusOutlineLayer(
-                        child: FocusTraversalGroup(
-                          policy: ReadingOrderTraversalPolicy(
-                            requestFocusCallback: revealFocus,
+                child: WindowBreakpoints(
+                  child: Builder(
+                    builder: (context) {
+                      final phone =
+                          AppScope.formFactorOf(context) == FormFactor.phone;
+                      if (phone != _phone) {
+                        _phone = phone;
+                        unawaited(AppDevice.setPhoneMode(phone));
+                      }
+                      return FocusOutlineMotion(
+                        child: FocusOutlineLayer(
+                          child: FocusTraversalGroup(
+                            policy: _traversalPolicy,
+                            child: child!,
                           ),
-                          child: child!,
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

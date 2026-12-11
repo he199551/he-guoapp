@@ -42,6 +42,10 @@ class ExplorePageState extends State<ExplorePage> {
   final _tabsKey = GlobalKey();
   final _refreshKey = GlobalKey<PullRefreshState>();
   final _pages = <String, _CategoryPageState>{};
+  late final _translationListenable = Listenable.merge([
+    contentTranslation.active,
+    contentTranslation.revision,
+  ]);
   PageController? _pager;
   String? _pagerSource;
   int? _pagerTarget;
@@ -166,7 +170,7 @@ class ExplorePageState extends State<ExplorePage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_explore!, widget.store]),
+    listenable: _explore!.structure,
     builder: (context, _) {
       final explore = _explore!;
       final source = explore.source;
@@ -208,10 +212,7 @@ class ExplorePageState extends State<ExplorePage> {
         FormFactor.television => televisionInset,
       };
       final tabs = ListenableBuilder(
-        listenable: Listenable.merge([
-          contentTranslation.active,
-          contentTranslation.revision,
-        ]),
+        listenable: _translationListenable,
         builder: (context, _) => Padding(
           padding: EdgeInsets.symmetric(
             horizontal: form == FormFactor.phone ? 0 : inset,
@@ -237,55 +238,68 @@ class ExplorePageState extends State<ExplorePage> {
               if (!television)
                 HideOnScroll(
                   alignment: Alignment.bottomCenter,
-                  child: SourceBar(
-                    source: source.name,
-                    searchController: _search,
-                    recentSearches: widget.store.recentSearches,
-                    onForgetSearch: (query) => widget.store
-                        .forgetSearch(query)
-                        .catchError((Object _) {}),
-                    onSwitchSource: (anchor) =>
-                        pickSource(anchor, widget.store),
-                    onOpenSearch: () =>
-                        openSearch(context, widget.store, source),
-                    onSearchSubmitted: (query) =>
-                        _searchSubmitted(source, query),
-                    leading: [
-                      if (widget.store.blurCoversButton)
-                        if (CoverBlurScope.of(context) case final blur?)
+                  child: ListenableBuilder(
+                    listenable: widget.store,
+                    builder: (context, _) => SourceBar(
+                      source: source.name,
+                      searchController: _search,
+                      recentSearches: widget.store.recentSearches,
+                      onForgetSearch: (query) => widget.store
+                          .forgetSearch(query)
+                          .catchError((Object _) {}),
+                      onSwitchSource: (anchor) =>
+                          pickSource(anchor, widget.store),
+                      onOpenSearch: () =>
+                          openSearch(context, widget.store, source),
+                      onSearchSubmitted: (query) =>
+                          _searchSubmitted(source, query),
+                      leading: [
+                        if (widget.store.blurCoversButton)
+                          if (CoverBlurScope.of(context) case final blur?)
+                            BarButton(
+                              icon: blur.mode != CoverBlur.off
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_rounded,
+                              tooltip: blur.mode != CoverBlur.off
+                                  ? tr('显示封面')
+                                  : tr('模糊封面'),
+                              onPressed: blur.onToggle,
+                            ),
+                      ],
+                      actions: [
+                        if (desktop)
                           BarButton(
-                            icon: blur.mode != CoverBlur.off
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_rounded,
-                            tooltip: blur.mode != CoverBlur.off
-                                ? tr('显示封面')
-                                : tr('模糊封面'),
-                            onPressed: blur.onToggle,
+                            icon: Icons.refresh_rounded,
+                            tooltip: tr('刷新'),
+                            onPressed: explore.refresh,
                           ),
-                    ],
-                    actions: [
-                      if (desktop)
-                        BarButton(
-                          icon: Icons.refresh_rounded,
-                          tooltip: tr('刷新'),
-                          onPressed: explore.refresh,
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              if (!television || explore.feed!.items.isEmpty) tabs,
+              if (!television) tabs,
+              if (television)
+                ListenableBuilder(
+                  listenable: explore.feed!,
+                  builder: (context, _) => explore.feed!.items.isEmpty
+                      ? tabs
+                      : const SizedBox.shrink(),
+                ),
               Expanded(
                 child: _paged
                     ? _pagerView(explore, inset, tabs)
-                    : _content(
-                        explore,
-                        explore.tab,
-                        explore.feed!,
-                        inset,
-                        television,
-                        tabs,
-                        _scroll,
-                        _refreshKey,
+                    : ListenableBuilder(
+                        listenable: explore.feed!,
+                        builder: (context, _) => _content(
+                          explore,
+                          explore.tab,
+                          explore.feed!,
+                          inset,
+                          television,
+                          tabs,
+                          _scroll,
+                          _refreshKey,
+                        ),
                       ),
               ),
             ],
@@ -324,6 +338,7 @@ class ExplorePageState extends State<ExplorePage> {
       child: PageView.builder(
         key: ValueKey(explore.source?.id),
         controller: pager,
+        allowImplicitScrolling: true,
         itemCount: pages.length,
         itemBuilder: (context, index) {
           final tab = pages[index];
@@ -333,17 +348,18 @@ class ExplorePageState extends State<ExplorePage> {
             pages: _pages,
             builder: (context, page) {
               final feed = explore.feedOf(tab);
-              final warm = page.warm ??= feed.items.isNotEmpty;
-              return _content(
-                explore,
-                tab,
-                feed,
-                inset,
-                false,
-                tabs,
-                page.scroll,
-                page.refresh,
-                fade: !warm,
+              return ListenableBuilder(
+                listenable: feed,
+                builder: (context, _) => _content(
+                  explore,
+                  tab,
+                  feed,
+                  inset,
+                  false,
+                  tabs,
+                  page.scroll,
+                  page.refresh,
+                ),
               );
             },
           );
@@ -409,19 +425,17 @@ class ExplorePageState extends State<ExplorePage> {
     bool television,
     Widget tabs,
     ScrollController scroll,
-    GlobalKey<PullRefreshState> refreshKey, {
-    bool fade = true,
-  }) {
+    GlobalKey<PullRefreshState> refreshKey,
+  ) {
     final hero = _hero(explore, tab);
     final items = explore.itemsIn(tab);
     if (feed.items.isEmpty) {
-      return FadeSwitcher(child: _status(feed, inset));
+      return _ExploreContent(status: _status(feed, inset));
     }
     final phone = AppScope.formFactorOf(context) == FormFactor.phone;
     final desktop = AppScope.formFactorOf(context) == FormFactor.window;
-    return FadeIn(
-      enabled: fade,
-      child: _grid(
+    return _ExploreContent(
+      grid: _grid(
         explore,
         tab,
         feed,
@@ -487,92 +501,79 @@ class ExplorePageState extends State<ExplorePage> {
             padding: EdgeInsets.fromLTRB(inset, phone ? 12 : 16, inset, 0),
             child: hero,
           );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final scroll = CustomScrollView(
-          controller: controller,
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            if (television)
-              SliverPadding(
-                padding: const EdgeInsets.only(top: 8),
-                sliver: SliverToBoxAdapter(child: tabs),
-              ),
-            SliverToBoxAdapter(
-              child: television
-                  ? heroSection
-                  : AnimatedSize(
-                      key: ValueKey(tab.id),
-                      duration: Motion.of(context, Motion.long),
-                      curve: Motion.enter,
-                      alignment: Alignment.topCenter,
-                      clipBehavior: Clip.none,
-                      child: FadeSwitcher(
-                        alignment: Alignment.topCenter,
-                        child: heroSection,
-                      ),
-                    ),
-            ),
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
-              sliver: DramaSliverGrid(
-                width: constraints.maxWidth - inset * 2,
-                items: items,
-                rankOf: (drama) => explore.rankIn(tab, drama),
-                watchedOf: (drama) => widget.store.watched(drama.id) != null,
-                autofocus:
-                    television && hero == null && ShellForeground.of(context),
-                showScore: tab.id != recommendTab.id,
-                exploreBlur: true,
-                onOpen: _open,
-                onMore: (drama) => quickFollow(context, widget.store, drama),
-              ),
-            ),
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                inset,
-                8,
-                inset,
-                television ? 27 : 16,
-              ),
-              sliver: SliverToBoxAdapter(child: FeedFooter(feed: feed)),
-            ),
-          ],
-        );
-        return Stack(
-          children: [
-            AutoLoadMore(
-              feed: feed,
-              child: television
-                  ? scroll
-                  : PullRefresh(
-                      key: refreshKey,
-                      onRefresh: explore.refresh,
-                      child: scroll,
-                    ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              child: IgnorePointer(
-                child: ExcludeSemantics(
-                  excluding: !feed.loading,
-                  child: AnimatedOpacity(
-                    opacity: feed.loading ? 1 : 0,
-                    duration: Motion.of(context, Motion.medium),
-                    curve: Motion.standard,
-                    child: TickerMode(
-                      enabled: feed.loading,
-                      child: const LinearProgressIndicator(minHeight: 2),
-                    ),
+    final scroll = CustomScrollView(
+      controller: controller,
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        if (television)
+          SliverPadding(
+            padding: const EdgeInsets.only(top: 8),
+            sliver: SliverToBoxAdapter(child: tabs),
+          ),
+        SliverToBoxAdapter(
+          child: television
+              ? heroSection
+              : _HeroSlot(
+                  key: ValueKey(tab.id),
+                  hasHero: hero != null,
+                  child: FadeSwitcher(
+                    alignment: Alignment.topCenter,
+                    child: heroSection,
                   ),
+                ),
+        ),
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
+          sliver: DramaSliverGrid(
+            items: items,
+            rankOf: (drama) => explore.rankIn(tab, drama),
+            watchedOf: (drama) => widget.store.watched(drama.id) != null,
+            autofocus:
+                television && hero == null && ShellForeground.of(context),
+            showScore: tab.id != recommendTab.id,
+            exploreBlur: true,
+            onOpen: _open,
+            onMore: (drama) => quickFollow(context, widget.store, drama),
+          ),
+        ),
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(inset, 8, inset, television ? 27 : 16),
+          sliver: SliverToBoxAdapter(child: FeedFooter(feed: feed)),
+        ),
+      ],
+    );
+    return Stack(
+      children: [
+        AutoLoadMore(
+          feed: feed,
+          child: television
+              ? scroll
+              : PullRefresh(
+                  key: refreshKey,
+                  onRefresh: explore.refresh,
+                  child: scroll,
+                ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          child: IgnorePointer(
+            child: ExcludeSemantics(
+              excluding: !feed.loading,
+              child: AnimatedOpacity(
+                opacity: feed.loading ? 1 : 0,
+                duration: Motion.of(context, Motion.medium),
+                curve: Motion.standard,
+                child: TickerMode(
+                  enabled: feed.loading,
+                  child: const LinearProgressIndicator(minHeight: 2),
                 ),
               ),
             ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 
@@ -614,6 +615,177 @@ class ExplorePageState extends State<ExplorePage> {
   }
 }
 
+class _HeroSlot extends StatefulWidget {
+  const _HeroSlot({super.key, required this.hasHero, required this.child});
+  final bool hasHero;
+  final Widget child;
+
+  @override
+  State<_HeroSlot> createState() => _HeroSlotState();
+}
+
+class _HeroSlotState extends State<_HeroSlot>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    value: widget.hasHero ? 1 : 0,
+  );
+  late final _curve = CurvedAnimation(
+    parent: _controller,
+    curve: Motion.enter,
+    reverseCurve: Motion.exit,
+  );
+
+  @override
+  void didUpdateWidget(covariant _HeroSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.hasHero == widget.hasHero) return;
+    final duration = Motion.of(context, Motion.long);
+    if (duration == Duration.zero) {
+      _controller.value = widget.hasHero ? 1 : 0;
+      return;
+    }
+    _controller.duration = duration;
+    if (widget.hasHero) {
+      unawaited(_controller.forward());
+    } else {
+      unawaited(_controller.reverse());
+    }
+  }
+
+  @override
+  void dispose() {
+    _curve.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _curve,
+    child: widget.child,
+    builder: (context, child) {
+      final factor = _curve.value.clamp(0.0, 1.0);
+      return ClipRect(
+        clipBehavior: factor >= 1 ? Clip.none : Clip.hardEdge,
+        child: Align(
+          alignment: Alignment.topCenter,
+          heightFactor: factor >= 1 ? null : factor,
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+class _ExploreContent extends StatefulWidget {
+  const _ExploreContent({this.status, this.grid})
+    : assert((status == null) != (grid == null));
+
+  final Widget? status;
+  final Widget? grid;
+
+  @override
+  State<_ExploreContent> createState() => _ExploreContentState();
+}
+
+class _ExploreContentState extends State<_ExploreContent>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  CurvedAnimation? _gridOpacity;
+  CurvedAnimation? _statusCurve;
+  Animation<double>? _statusOpacity;
+  Widget? _leavingStatus;
+
+  @override
+  void didUpdateWidget(covariant _ExploreContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.status != null) {
+      _clearReveal();
+      return;
+    }
+    if (oldWidget.status != null && widget.grid != null) {
+      _startReveal(oldWidget.status!);
+    }
+  }
+
+  void _startReveal(Widget leaving) {
+    _clearReveal();
+    final duration = Motion.of(context, Motion.medium);
+    if (duration == Duration.zero) return;
+    _leavingStatus = leaving;
+    final controller = _controller ??= (AnimationController(vsync: this)
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed) return;
+        _clearReveal();
+        if (mounted) setState(() {});
+      }));
+    controller.duration = duration;
+    _gridOpacity = CurvedAnimation(parent: controller, curve: Motion.enter);
+    final statusCurve = _statusCurve = CurvedAnimation(
+      parent: controller,
+      curve: Motion.exit,
+    );
+    _statusOpacity = Tween(begin: 1.0, end: 0.0).animate(statusCurve);
+    controller.forward(from: 0);
+  }
+
+  void _clearReveal() {
+    _leavingStatus = null;
+    _statusOpacity = null;
+    _gridOpacity?.dispose();
+    _gridOpacity = null;
+    _statusCurve?.dispose();
+    _statusCurve = null;
+    _controller?.stop();
+  }
+
+  @override
+  void dispose() {
+    _clearReveal();
+    _controller?.dispose();
+    _controller = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final activeStatus = widget.status ?? _leavingStatus;
+    final revealing = _leavingStatus != null && widget.grid != null;
+    final grid = widget.grid;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (activeStatus != null)
+          KeyedSubtree(
+            key: const ValueKey('status'),
+            child: ExcludeFocus(
+              excluding: revealing,
+              child: IgnorePointer(
+                ignoring: revealing,
+                child: ExcludeSemantics(
+                  excluding: revealing,
+                  child: FadeTransition(
+                    opacity: _statusOpacity ?? kAlwaysCompleteAnimation,
+                    child: FadeSwitcher(child: activeStatus),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (grid != null)
+          KeyedSubtree(
+            key: const ValueKey('grid'),
+            child: FadeTransition(
+              opacity: _gridOpacity ?? kAlwaysCompleteAnimation,
+              child: grid,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _CategoryPage extends StatefulWidget {
   const _CategoryPage({
     super.key,
@@ -632,7 +804,6 @@ class _CategoryPage extends StatefulWidget {
 class _CategoryPageState extends State<_CategoryPage> {
   final scroll = ScrollController();
   final refresh = GlobalKey<PullRefreshState>();
-  bool? warm;
 
   @override
   void initState() {

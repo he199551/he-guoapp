@@ -162,7 +162,11 @@ class PlaybackSession extends ChangeNotifier {
           if (!_isUnexpectedPositionDrop(position)) {
             _resumePosition = position.inMilliseconds / 1000;
           }
-          if (position >= const Duration(seconds: 2)) {
+          final session = _plan?.session;
+          if (session != null &&
+              session.isNotEmpty &&
+              session != _videoOutputSession &&
+              position >= const Duration(seconds: 2)) {
             unawaited(_logVideoOutput(player.state.videoParams));
           }
         }
@@ -501,8 +505,6 @@ class PlaybackSession extends ChangeNotifier {
     quality: _quality,
     danmaku: _danmakuEnabled,
     videoFit: _videoFit,
-    autoAdvance: true,
-    preload: true,
   );
 
   double get _rate => _boosting ? store.playbackPreferences.boostSpeed : _speed;
@@ -595,6 +597,13 @@ class PlaybackSession extends ChangeNotifier {
     final preferences = store.playbackPreferences;
     danmaku.setMergeWindow(preferences.danmakuMerge);
     danmaku.setBlockedWords(preferences.danmakuWords);
+    if (!preferences.preload) {
+      _preloader.clear();
+      _dropStandby();
+      _dropQueuedNext();
+    } else if (!preferences.autoAdvance) {
+      _dropQueuedNext();
+    }
   }
 
   void _sync() {
@@ -699,6 +708,14 @@ class PlaybackSession extends ChangeNotifier {
 
   void _syncPreload() {
     if (_closed) return;
+    final preferences = store.playbackPreferences;
+    if (!preferences.preload) {
+      _tracePreload('ineligible');
+      _preloader.clear();
+      _dropStandby();
+      _dropQueuedNext();
+      return;
+    }
     if (!_foreground ||
         !ready ||
         _openedIndex != _index ||
@@ -731,7 +748,7 @@ class PlaybackSession extends ChangeNotifier {
         _tracePreload('queue_retry_wait');
         return;
       }
-      if (_sleepAtEpisodeEnd) {
+      if (_sleepAtEpisodeEnd || !preferences.autoAdvance) {
         _dropQueuedNext();
         return;
       }
@@ -815,13 +832,15 @@ class PlaybackSession extends ChangeNotifier {
     if (platform is IOSMpvQueuePlayer && platform.hasQueuedNext) return;
     final duration = player.state.duration;
     final position = player.state.position;
+    final autoAdvance = store.playbackPreferences.autoAdvance;
     if (duration <= Duration.zero
         ? position <= Duration.zero
         : position < duration - const Duration(seconds: 2)) {
       _queueRecovery('early_completion');
-    } else if (_foreground && hasNext && !_sleepAtEpisodeEnd) {
+    } else if (_foreground && autoAdvance && hasNext && !_sleepAtEpisodeEnd) {
       unawaited(play(_index + 1));
     } else if (_foreground &&
+        autoAdvance &&
         !_sleepAtEpisodeEnd &&
         detail.nextSeason != null) {
       unawaited(_playNextSeason());
@@ -1185,8 +1204,7 @@ class PlaybackSession extends ChangeNotifier {
     try {
       await _serialize(() async {
         if (!_current(ticket)) return;
-        await saveProgress();
-        if (!_current(ticket)) return;
+        unawaited(saveProgress());
         _openedIndex = -1;
         await player.stop();
         final previous = _plan;
@@ -1194,7 +1212,7 @@ class PlaybackSession extends ChangeNotifier {
         if (recovery == PlaybackRecoveryAction.alternative) {
           retained = previous;
         } else if (previous != null) {
-          await _release(previous.session);
+          unawaited(_release(previous.session));
         }
       });
       if (!_current(ticket)) return;
@@ -1346,6 +1364,7 @@ class PlaybackSession extends ChangeNotifier {
     if (queue != null) {
       if (_queuedIndex >= 0 ||
           _sleepAtEpisodeEnd ||
+          !store.playbackPreferences.autoAdvance ||
           !ready ||
           _openedIndex != _index) {
         return;

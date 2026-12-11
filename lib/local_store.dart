@@ -119,6 +119,10 @@ bool _sameFollowState(FollowState a, FollowState b) =>
         _sameSeriesSeasons(a.seriesSeasons, b.seriesSeasons) &&
         sameSeriesCatalog(a.seriesCatalog, b.seriesCatalog);
 
+class _SignalNotifier extends ChangeNotifier {
+  void emit() => notifyListeners();
+}
+
 class LocalStore extends ChangeNotifier {
   LocalStore._(this.preferences, this.files, this._pinHasher);
 
@@ -135,6 +139,8 @@ class LocalStore extends ChangeNotifier {
   final SharedPreferences preferences;
   final LocalFiles files;
   final Future<String> Function(String pin, String salt) _pinHasher;
+  final _appConfig = _SignalNotifier();
+  Object? _appConfigKey;
   final Map<String, WatchEntry> _history = {};
   Map<String, Drama> _favorites = {};
   Map<String, FollowState> _followStates = {};
@@ -156,6 +162,51 @@ class LocalStore extends ChangeNotifier {
   int _epoch = 0;
   int _failures = 0;
   DateTime _retryAfter = DateTime(2000);
+  List<WatchEntry>? _cachedHistory;
+  List<Drama>? _cachedFavorites;
+  PlaybackPreferences? _cachedPlayback;
+  DownloadPreferences? _cachedDownload;
+  LocalProfile? _cachedProfile;
+  List<SourceSite>? _cachedSources;
+  List<SourceSite>? _cachedSourceValues;
+
+  Listenable get appConfig => _appConfig;
+
+  var _libraryRevision = 0;
+  int get libraryRevision => _libraryRevision;
+
+  void _invalidateCaches() {
+    _libraryRevision++;
+    _cachedHistory = null;
+    _cachedFavorites = null;
+    _cachedPlayback = null;
+    _cachedDownload = null;
+    _cachedProfile = null;
+    _cachedSources = null;
+    _cachedSourceValues = null;
+  }
+
+  Object _appConfigSignature() => (
+    locked,
+    _epoch,
+    acceptedTerms,
+    language,
+    displayMode,
+    themeMode,
+    followSystemColor,
+    themeColor,
+    pureBlack,
+    translateContent,
+    blurCoversButton,
+    blurCoversLaunch,
+    blurAllCovers,
+    incognitoBrowse,
+    canBrowse,
+    historyTab,
+    sideBarExpanded,
+    source,
+    SourceSite.values,
+  );
 
   Future<void> _initialize() async {
     try {
@@ -164,6 +215,8 @@ class LocalStore extends ChangeNotifier {
       DiaryService.add('[存储] 读写本地记录失败，原有记录已保留：$error');
       _block(_unreadable);
     }
+    _invalidateCaches();
+    _appConfigKey = _appConfigSignature();
   }
 
   Future<void> _load() async {
@@ -175,10 +228,14 @@ class LocalStore extends ChangeNotifier {
       _block(_blocked);
       return;
     }
-    _settings = await _readMap(_settingsFile);
+    final loaded = await Future.wait<Object?>([
+      _readMap(_settingsFile),
+      files.read(_usersFile),
+    ]);
+    _settings = loaded[0] as Map<String, Object?>;
+    final users = loaded[1];
     SourceSite.arrange(sourceOrder);
     try {
-      final users = await files.read(_usersFile);
       if (users is! Map) throw FormatException(tr('用户配置无效'));
       _profiles = _readProfiles(users['profiles']);
       _current = users['active'] is String
@@ -319,22 +376,35 @@ class LocalStore extends ChangeNotifier {
     _userSettings = {};
     _incognitoSource = null;
     _lastNonAdultSource = null;
+    _invalidateCaches();
     if (_configurationError != null) return;
     final id = _current;
-    _userSettings = await _readMap(_userFile(id, 'settings'));
+    final loaded = await Future.wait<Object?>([
+      _readMap(_userFile(id, 'settings')),
+      _readFile(_userFile(id, 'history')),
+      _readFavorites(id),
+      _readFile(_userFile(id, 'followChecks')),
+      _readFile(_userFile(id, 'syncMeta')),
+    ]);
+    final userSettings = loaded[0] as Map<String, Object?>;
+    final rawHistory = loaded[1];
+    final collection =
+        loaded[2] as ({List<Object?> favorites, Map<String, Object?> states});
+    final rawChecks = loaded[3];
+    final rawSyncMeta = loaded[4];
+    _userSettings = userSettings;
     final savedSource = _userSettings['source'];
     if (savedSource is String &&
         allowsSource(savedSource) &&
         !SourceSite.isAdult(savedSource)) {
       _lastNonAdultSource = savedSource;
     }
-    for (final row in _rows(await _readFile(_userFile(id, 'history')))) {
+    for (final row in _rows(rawHistory)) {
       try {
         final entry = WatchEntry.fromJson(row);
         _history[entry.drama.id] = entry;
       } catch (_) {}
     }
-    final collection = await _readFavorites(id);
     for (final row in _rows(collection.favorites)) {
       try {
         final drama = Drama.fromJson(row);
@@ -350,17 +420,18 @@ class LocalStore extends ChangeNotifier {
         _followStates[drama.id] = FollowState.initial(drama);
       }
     }
-    final checks = _map(await _readFile(_userFile(id, 'followChecks')));
+    final checks = _map(rawChecks);
     for (final entry in checks.entries) {
       try {
         _followChecks[entry.key] = FollowCheck.fromJson(entry.value);
       } catch (_) {}
     }
     try {
-      _syncMeta = SyncMeta.fromJson(await _readFile(_userFile(id, 'syncMeta')));
+      _syncMeta = SyncMeta.fromJson(rawSyncMeta);
     } catch (_) {
       _syncMeta = const SyncMeta();
     }
+    _invalidateCaches();
   }
 
   static List<LocalProfile> _readProfiles(dynamic records) {
@@ -396,10 +467,17 @@ class LocalStore extends ChangeNotifier {
     _incognitoSource = null;
     _lastNonAdultSource = null;
     _epoch++;
+    _invalidateCaches();
   }
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    _invalidateCaches();
+    if (_disposed) return;
+    final nextConfig = _appConfigSignature();
+    final configChanged = nextConfig != _appConfigKey;
+    _appConfigKey = nextConfig;
+    notifyListeners();
+    if (configChanged) _appConfig.emit();
   }
 
   void addSyncListener(void Function(bool immediate) listener) {
@@ -417,7 +495,16 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
-  void sourcesChanged() => _notify();
+  void sourcesChanged() {
+    final savedSource = _userSettings['source'];
+    if (_lastNonAdultSource == null &&
+        savedSource is String &&
+        allowsSource(savedSource) &&
+        !SourceSite.isAdult(savedSource)) {
+      _lastNonAdultSource = savedSource;
+    }
+    _notify();
+  }
 
   ({Map<String, int> follows, Map<String, int> history})
   missingSourceRecords() {
@@ -448,10 +535,22 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
+  void _ensureSourceCacheCurrent() {
+    final current = SourceSite.values;
+    if (!identical(_cachedSourceValues, current)) {
+      _cachedSourceValues = current;
+      _cachedSources = null;
+      _cachedHistory = null;
+      _cachedFavorites = null;
+      _libraryRevision++;
+    }
+  }
+
   String? get configurationError => _configurationError;
   List<LocalProfile> get profiles => List.unmodifiable(_profiles);
-  LocalProfile get profile =>
-      _profiles.firstWhere((profile) => profile.id == _current);
+  LocalProfile get profile => _cachedProfile ??= _profiles.firstWhere(
+    (profile) => profile.id == _current,
+  );
   bool get locked => _locked || _configurationError != null;
   int get profileEpoch => _epoch;
   bool get forceLogin {
@@ -487,8 +586,13 @@ class LocalStore extends ChangeNotifier {
       SourceSite.isAvailable(source) &&
       profile.allows(source) &&
       sourceEnabled(source);
-  List<SourceSite> get sources =>
-      SourceSite.values.where((site) => allowsSource(site.id)).toList();
+  List<SourceSite> get sources {
+    _ensureSourceCacheCurrent();
+    return _cachedSources ??= List.unmodifiable(
+      SourceSite.values.where((site) => allowsSource(site.id)),
+    );
+  }
+
   List<SourceSite> get permittedSources => [
     for (final site in SourceSite.values)
       if (!locked && profile.allows(site.id)) site,
@@ -560,16 +664,26 @@ class LocalStore extends ChangeNotifier {
     _followChecks = kept;
   });
 
-  List<WatchEntry> get history =>
+  List<WatchEntry> get history {
+    _ensureSourceCacheCurrent();
+    return _cachedHistory ??= List.unmodifiable(
       _history.values
           .where((entry) => allowsSource(entry.drama.source))
           .toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-  List<Drama> get favorites => _favorites.values
-      .where((drama) => allowsSource(drama.source))
-      .toList()
-      .reversed
-      .toList();
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
+    );
+  }
+
+  List<Drama> get favorites {
+    _ensureSourceCacheCurrent();
+    return _cachedFavorites ??= List.unmodifiable(
+      _favorites.values
+          .where((drama) => allowsSource(drama.source))
+          .toList()
+          .reversed,
+    );
+  }
+
   WatchEntry? watched(String id) {
     final entry = _history[id];
     return entry != null && allowsSource(entry.drama.source) ? entry : null;
@@ -680,23 +794,25 @@ class LocalStore extends ChangeNotifier {
 
   DownloadPreferences get downloadPreferences {
     if (locked) return const DownloadPreferences();
+    if (_cachedDownload case final cached?) return cached;
     try {
-      return DownloadPreferences.fromJson(
+      return _cachedDownload = DownloadPreferences.fromJson(
         Map<String, dynamic>.from(_userSettings['downloadPreferences'] as Map),
       );
     } catch (_) {
-      return const DownloadPreferences();
+      return _cachedDownload = const DownloadPreferences();
     }
   }
 
   PlaybackPreferences get playbackPreferences {
     if (locked) return const PlaybackPreferences();
+    if (_cachedPlayback case final cached?) return cached;
     try {
-      return PlaybackPreferences.fromJson(
+      return _cachedPlayback = PlaybackPreferences.fromJson(
         Map<String, dynamic>.from(_userSettings['playback'] as Map),
       );
     } catch (_) {
-      return const PlaybackPreferences();
+      return _cachedPlayback = const PlaybackPreferences();
     }
   }
 
@@ -969,6 +1085,8 @@ class LocalStore extends ChangeNotifier {
     });
     _favorites = favorites;
     _followStates = states;
+    _cachedFavorites = null;
+    _libraryRevision++;
   }
 
   Future<void> _saveHistory(
@@ -976,14 +1094,14 @@ class LocalStore extends ChangeNotifier {
     bool flush = true,
   }) async {
     final rows = entries.toList();
-    await _write(
-      _userFile(_current, 'history'),
-      [for (final entry in rows) entry.toJson()],
-      flush: flush,
-    );
+    await _write(_userFile(_current, 'history'), [
+      for (final entry in rows) entry.toJson(),
+    ], flush: flush);
     _history
       ..clear()
       ..addEntries(rows.map((entry) => MapEntry(entry.drama.id, entry)));
+    _cachedHistory = null;
+    _libraryRevision++;
   }
 
   Set<String> get _activeSearchKeys => {
@@ -1374,46 +1492,42 @@ class LocalStore extends ChangeNotifier {
     final updates = dramas.toList();
     return _queue(() async {
       if (locked || epoch != _epoch) return;
-      final favorites = Map.of(_favorites);
-      final history = Map.of(_history);
-      final states = Map.of(_followStates);
-      var favoritesChanged = false,
-          historyChanged = false,
-          statesChanged = false;
+      Map<String, Drama>? favorites;
+      Map<String, WatchEntry>? history;
+      Map<String, FollowState>? states;
       for (final drama in updates) {
         if (!allowsSource(drama.source) || isIncognito(drama.source)) continue;
-        if (favorites[drama.id] case final favorite?) {
+        if ((favorites?[drama.id] ?? _favorites[drama.id])
+            case final favorite?) {
           final merged = favorite.merge(drama);
           if (!_sameDrama(merged, favorite)) {
-            favorites[drama.id] = merged;
-            favoritesChanged = true;
+            (favorites ??= Map.of(_favorites))[drama.id] = merged;
           }
-          final previousState = states[drama.id]!;
+          final previousState =
+              states?[drama.id] ?? _followStates[drama.id]!;
           final nextState = previousState.observe(merged);
           if (!_sameFollowState(nextState, previousState)) {
-            states[drama.id] = nextState;
-            statesChanged = true;
+            (states ??= Map.of(_followStates))[drama.id] = nextState;
           }
         }
-        if (history[drama.id] case final watched?) {
+        if ((history?[drama.id] ?? _history[drama.id]) case final watched?) {
           final merged = watched.drama.merge(drama);
           if (!_sameDrama(merged, watched.drama)) {
-            history[drama.id] = WatchEntry(
+            (history ??= Map.of(_history))[drama.id] = WatchEntry(
               drama: merged,
               episode: watched.episode,
               position: watched.position,
               duration: watched.duration,
               updatedAt: watched.updatedAt,
             );
-            historyChanged = true;
           }
         }
       }
-      if (!favoritesChanged && !historyChanged && !statesChanged) return;
-      if (statesChanged || favoritesChanged) {
-        await _saveFavorites(favorites, states);
+      if (favorites == null && history == null && states == null) return;
+      if (favorites != null || states != null) {
+        await _saveFavorites(favorites ?? _favorites, states ?? _followStates);
       }
-      if (historyChanged) await _saveHistory(history.values);
+      if (history != null) await _saveHistory(history.values);
       _notify();
       _notifySync(immediate: false);
     });
@@ -1939,6 +2053,7 @@ class LocalStore extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _syncListeners.clear();
+    _appConfig.dispose();
     super.dispose();
   }
 }
