@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
+import '../../header_preferences.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../source_modules.dart';
@@ -8,11 +9,11 @@ import '../../watch_history.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_rows.dart';
-import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
+import '../widgets/frosted_header.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/page_header.dart';
 import '../widgets/search_field.dart';
@@ -330,43 +331,110 @@ class _HistoryPageState extends State<HistoryPage> {
   Widget _phone(BuildContext context, _View view) {
     final selection = view.selection;
     final root = widget.root;
-    return Scaffold(
-      appBar: root
+    final headerPrefs = widget.store.headerPreferences;
+    final frosted = headerPrefs.style == HeaderStyle.frostedGradient;
+    PreferredSizeWidget buildAppBar({required bool transparent}) => AppBar(
+      primary: !transparent,
+      backgroundColor: transparent ? Colors.transparent : null,
+      surfaceTintColor: transparent ? Colors.transparent : null,
+      elevation: transparent ? 0 : null,
+      scrolledUnderElevation: transparent ? 0 : null,
+      toolbarHeight: transparent ? kToolbarHeight : null,
+      leading: selection == null
           ? null
-          : AppBar(
-              leading: selection == null
-                  ? null
-                  : IconButton(
-                      tooltip: tr('退出编辑'),
-                      onPressed: _finishEditing,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-              title: FadeSwitcher(
-                duration: Motion.short,
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(
-                  key: ValueKey(selection == null),
-                  selection == null
-                      ? tr('观看记录')
-                      : tr('已选择 {0} 部', [selection.length]),
-                ),
-              ),
-              actions: [
-                FadeSwitcher(
-                  duration: Motion.short,
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Row(
-                    key: ValueKey(selection == null),
-                    mainAxisSize: MainAxisSize.min,
-                    children: selection == null
-                        ? _browseActions(view, icons: false)
-                        : [_selectAll(view)],
+          : IconButton(
+              tooltip: tr('退出编辑'),
+              onPressed: _finishEditing,
+              icon: const Icon(Icons.close_rounded),
+            ),
+      title: FadeSwitcher(
+        duration: Motion.short,
+        alignment: AlignmentDirectional.centerStart,
+        child: Text(
+          key: ValueKey(selection == null),
+          selection == null
+              ? tr('观看记录')
+              : tr('已选择 {0} 部', [selection.length]),
+        ),
+      ),
+      actions: [
+        FadeSwitcher(
+          duration: Motion.short,
+          alignment: AlignmentDirectional.centerEnd,
+          child: Row(
+            key: ValueKey(selection == null),
+            mainAxisSize: MainAxisSize.min,
+            children: selection == null
+                ? _browseActions(view, icons: false)
+                : [_selectAll(view)],
+          ),
+        ),
+        const SizedBox(width: 8),
+      ],
+    );
+    final titleHeader = root
+        ? FadeSwitcher(
+            child: selection == null
+                ? PageHeader(
+                    key: const ValueKey(false),
+                    title: tr('观看记录'),
+                    actions: _browseActions(view, icons: false),
+                  )
+                : PageHeader(
+                    key: const ValueKey(true),
+                    title: tr('已选择 {0} 部', [selection.length]),
+                    actions: [
+                      _selectAll(view),
+                      _textButton(tr('完成'), _finishEditing),
+                    ],
                   ),
+          )
+        : null;
+    final Widget body;
+    if (frosted) {
+      final topInset = MediaQuery.paddingOf(context).top;
+      final headerHeight = root ? PageHeader.phoneHeight : kToolbarHeight;
+      final headerExtent = topInset + headerHeight;
+      final headerChild = root
+          ? titleHeader!
+          : SizedBox(
+              height: kToolbarHeight,
+              child: buildAppBar(transparent: true),
+            );
+      body = SafeArea(
+        top: false,
+        bottom: false,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _content(
+              context,
+              view,
+              inset: 16,
+              top: headerExtent,
+              header: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(16, root ? 0 : 4, 16, 8),
+                  child: _search(),
                 ),
-                const SizedBox(width: 8),
+                ?_sources(view, inset: 16, scroll: true),
               ],
             ),
-      body: SafeArea(
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: FrostedPageHeader(
+                topInset: topInset,
+                opacity: headerPrefs.opacity,
+                child: headerChild,
+              ),
+            ),
+          ],
+        ),
+      );
+    } else {
+      body = SafeArea(
         top: root,
         bottom: false,
         child: _content(
@@ -374,23 +442,7 @@ class _HistoryPageState extends State<HistoryPage> {
           view,
           inset: 16,
           header: [
-            if (root)
-              FadeSwitcher(
-                child: selection == null
-                    ? PageHeader(
-                        key: const ValueKey(false),
-                        title: tr('观看记录'),
-                        actions: _browseActions(view, icons: false),
-                      )
-                    : PageHeader(
-                        key: const ValueKey(true),
-                        title: tr('已选择 {0} 部', [selection.length]),
-                        actions: [
-                          _selectAll(view),
-                          _textButton(tr('完成'), _finishEditing),
-                        ],
-                      ),
-              ),
+            ?titleHeader,
             Padding(
               padding: EdgeInsets.fromLTRB(16, root ? 0 : 4, 16, 8),
               child: _search(),
@@ -398,7 +450,11 @@ class _HistoryPageState extends State<HistoryPage> {
             ?_sources(view, inset: 16, scroll: true),
           ],
         ),
-      ),
+      );
+    }
+    return Scaffold(
+      appBar: root || frosted ? null : buildAppBar(transparent: false),
+      body: body,
       bottomNavigationBar: selection == null
           ? null
           : SafeArea(
@@ -644,10 +700,7 @@ class _HistoryPageState extends State<HistoryPage> {
       tag: SourceSite.byId(drama.source).name,
       selected: selection?.contains(drama.id),
       onTap: selection == null
-          ? () => openPage<void>(
-              context,
-              (_) => DetailPage(store: widget.store, drama: drama),
-            )
+          ? () => openDramaDetail(context, widget.store, drama)
           : () => _toggle(drama.id),
       onMore: selection == null
           ? () => setState(() => _selection = {drama.id})
